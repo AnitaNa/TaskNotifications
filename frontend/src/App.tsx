@@ -8,7 +8,6 @@ import {
   Container,
   CssBaseline,
   FormControlLabel,
-  Paper,
   Skeleton,
   TextField,
   ThemeProvider,
@@ -18,8 +17,10 @@ import {
   tasksApi,
   type CreateTaskRequest,
   type TaskItem,
+  type TaskSearchMatch,
 } from './api/tasksApi';
-import { TaskAiSearchPanel } from './components/TaskAiSearchPanel'
+import { TaskAiSearchPanel } from './components/TaskAiSearchPanel';
+import { TaskAgentPanel } from './components/TaskAgentPanel';
 
 const emptyForm: CreateTaskRequest = {
   title: '',
@@ -28,14 +29,15 @@ const emptyForm: CreateTaskRequest = {
   priority: 1,
 };
 
-const darkTheme = createTheme({
+const lightTheme = createTheme({
   palette: {
-    mode: 'dark',
-    primary: { main: '#60a5fa' },
+    mode: 'light',
+    primary: { main: '#2563eb' },
     background: {
-      default: '#0f1117',
-      paper: '#161b22',
+      default: '#ffffff',
+      paper: '#ffffff',
     },
+    divider: '#e2e8f0',
   },
   shape: {
     borderRadius: 10,
@@ -47,6 +49,7 @@ export function App() {
   const [form, setForm] = useState<CreateTaskRequest>(emptyForm);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [highlightedTaskId, setHighlightedTaskId] = useState<number | null>(null);
+  const [externalAgentPrompt, setExternalAgentPrompt] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -142,188 +145,219 @@ export function App() {
   function handleSelectTaskFromSearch(taskId: number) {
     setHighlightedTaskId(taskId);
     taskRowRefs.current[taskId]?.scrollIntoView({
-    behavior: 'smooth',
-    block: 'center',
+      behavior: 'smooth',
+      block: 'center',
     });
   }
 
+  function handleAskAgentFromSearch(match: TaskSearchMatch) {
+    setExternalAgentPrompt(
+      `Inspect Task #${match.taskId} ("${match.title}") and draft a concise follow-up reminder if it is incomplete.`
+    );
+  }
+
   return (
-    <ThemeProvider theme={darkTheme}>
+    <ThemeProvider theme={lightTheme}>
       <CssBaseline />
-      <Container maxWidth="md" sx={{ py: 4 }}>
-        <Box sx={{ display: 'grid', gap: 3 }}>
-          <Box component="h1" sx={{ m: 0, fontSize: '2rem', fontWeight: 700 }}>
-            TaskFlow
-          </Box>
-          <TaskAiSearchPanel onSelectTask={handleSelectTaskFromSearch} />
-          <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
+      <Box sx={{ minHeight: '100vh', bgcolor: '#ffffff' }}>
+        <Container maxWidth="md" sx={{ py: 4 }}>
+          <Box sx={{ display: 'grid', gap: 3 }}>
+            <Box component="h1" sx={{ m: 0, fontSize: '2rem', fontWeight: 700, color: '#0f172a' }}>
+              TaskFlow
+            </Box>
+
+            <Box sx={{ display: 'grid', gap: 2 }}>
+              <TaskAiSearchPanel
+                onSelectTask={handleSelectTaskFromSearch}
+                onAskAgent={handleAskAgentFromSearch}
+              />
+              <TaskAgentPanel
+                onSelectTask={handleSelectTaskFromSearch}
+                externalPrompt={externalAgentPrompt}
+                onExternalPromptConsumed={() => setExternalAgentPrompt(undefined)}
+              />
+            </Box>
+
             <Box
-              component="form"
-              onSubmit={handleSubmit}
-              sx={{ display: 'grid', gap: 2 }}
+              sx={{
+                p: 2.5,
+                borderRadius: 3,
+                border: '1px solid',
+                borderColor: 'divider',
+                bgcolor: '#f8fafc',
+              }}
             >
-              <TextField
-                label="Task title"
-                value={form.title}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, title: e.target.value }))
-                }
-                required
-                fullWidth
-                size="small"
-              />
-              <TextField
-                label="Description"
-                value={form.description}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, description: e.target.value }))
-                }
-                fullWidth
-                size="small"
-              />
-
-              <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
+              <Box
+                component="form"
+                onSubmit={handleSubmit}
+                sx={{ display: 'grid', gap: 2 }}
+              >
                 <TextField
-                  type="number"
-                  label="Priority"
-                  value={form.priority}
+                  label="Task title"
+                  value={form.title}
                   onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      priority: Math.max(1, Number(e.target.value) || 1),
-                    }))
+                    setForm((prev) => ({ ...prev, title: e.target.value }))
                   }
-                  slotProps={{ htmlInput: { min: 1 } }}
+                  required
+                  fullWidth
                   size="small"
-                  sx={{ width: 130 }}
+                  sx={{ bgcolor: '#ffffff' }}
                 />
-                <FormControlLabel
-                  control={
-                    <Checkbox
-                      checked={form.isComplete}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          isComplete: e.target.checked,
-                        }))
-                      }
-                    />
+                <TextField
+                  label="Description"
+                  value={form.description}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, description: e.target.value }))
                   }
-                  label="Completed"
+                  fullWidth
+                  size="small"
+                  sx={{ bgcolor: '#ffffff' }}
                 />
-              </Box>
 
-              <Box sx={{ display: 'flex', gap: 1 }}>
-                <Button type="submit" variant="contained" disabled={submitting}>
-                  {editingId !== null ? 'Update Task' : 'Create Task'}
-                </Button>
-                {editingId !== null && (
-                  <Button
-                    type="button"
-                    variant="outlined"
-                    onClick={() => {
-                      setEditingId(null);
-                      setForm(emptyForm);
-                    }}
-                  >
-                    Cancel
+                <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <TextField
+                    type="number"
+                    label="Priority"
+                    value={form.priority}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        priority: Math.max(1, Number(e.target.value) || 1),
+                      }))
+                    }
+                    slotProps={{ htmlInput: { min: 1 } }}
+                    size="small"
+                    sx={{ width: 130, bgcolor: '#ffffff' }}
+                  />
+                  <FormControlLabel
+                    control={
+                      <Checkbox
+                        checked={form.isComplete}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            isComplete: e.target.checked,
+                          }))
+                        }
+                      />
+                    }
+                    label="Completed"
+                  />
+                </Box>
+
+                <Box sx={{ display: 'flex', gap: 1 }}>
+                  <Button type="submit" variant="contained" disabled={submitting}>
+                    {editingId !== null ? 'Update Task' : 'Create Task'}
                   </Button>
-                )}
+                  {editingId !== null && (
+                    <Button
+                      type="button"
+                      variant="outlined"
+                      onClick={() => {
+                        setEditingId(null);
+                        setForm(emptyForm);
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  )}
+                </Box>
               </Box>
             </Box>
-          </Paper>
 
-          {error && <Alert severity="error">{error}</Alert>}
+            {error && <Alert severity="error">{error}</Alert>}
 
-          {loading ? (
-            <Box sx={{ display: 'grid', gap: 1.5 }}>
-              <Skeleton variant="rounded" height={86} />
-              <Skeleton variant="rounded" height={86} />
-            </Box>
-          ) : tasks.length === 0 ? (
-            <Alert severity="info">No tasks yet.</Alert>
-          ) : (
-            <Box sx={{ display: 'grid', gap: 1.5 }}>
-              {tasks.map((task) => {
-                const isHighlighted = highlightedTaskId === task.id;
-                return (
-                  <Paper
-                    key={task.id}
-                    ref={(el: HTMLDivElement | null) => {
-                      taskRowRefs.current[task.id] = el;
-                    }}
-                    variant="outlined"
-                    sx={{
-                      p: 2,
-                      borderRadius: 2.5,
-                      borderColor: isHighlighted ? 'primary.main' : 'divider',
-                      boxShadow: isHighlighted
-                        ? (theme) => `0 0 0 1px ${theme.palette.primary.main}`
-                        : 'none',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 2,
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <Box>
-                      <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <Box
-                          component="strong"
-                          sx={{
-                            textDecoration: task.isComplete ? 'line-through' : 'none',
-                            opacity: task.isComplete ? 0.7 : 1,
-                          }}
-                        >
-                          {task.title}
+            {loading ? (
+              <Box sx={{ display: 'grid', gap: 1.5 }}>
+                <Skeleton variant="rounded" height={86} />
+                <Skeleton variant="rounded" height={86} />
+              </Box>
+            ) : tasks.length === 0 ? (
+              <Alert severity="info">No tasks yet.</Alert>
+            ) : (
+              <Box sx={{ display: 'grid', gap: 1.5 }}>
+                {tasks.map((task) => {
+                  const isHighlighted = highlightedTaskId === task.id;
+                  return (
+                    <Box
+                      key={task.id}
+                      ref={(el: HTMLDivElement | null) => {
+                        taskRowRefs.current[task.id] = el;
+                      }}
+                      sx={{
+                        p: 2,
+                        borderRadius: 2.5,
+                        bgcolor: '#ffffff',
+                        border: '1px solid',
+                        borderColor: isHighlighted ? 'primary.main' : 'divider',
+                        boxShadow: isHighlighted
+                          ? (theme) => `0 0 0 1px ${theme.palette.primary.main}`
+                          : 'none',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 2,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <Box>
+                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <Box
+                            component="strong"
+                            sx={{
+                              textDecoration: task.isComplete ? 'line-through' : 'none',
+                              opacity: task.isComplete ? 0.7 : 1,
+                            }}
+                          >
+                            {task.title}
+                          </Box>
+                          <Chip label={`#${task.id}`} size="small" variant="outlined" />
+                          <Chip
+                            label={`Priority ${task.priority}`}
+                            size="small"
+                            color="primary"
+                            variant="outlined"
+                          />
                         </Box>
-                        <Chip label={`#${task.id}`} size="small" variant="outlined" />
-                        <Chip
-                          label={`Priority ${task.priority}`}
-                          size="small"
-                          color="primary"
-                          variant="outlined"
-                        />
+                        {task.description && (
+                          <Box sx={{ color: 'text.secondary', mt: 0.5, fontSize: 14 }}>
+                            {task.description}
+                          </Box>
+                        )}
                       </Box>
-                      {task.description && (
-                        <Box sx={{ color: 'text.secondary', mt: 0.5, fontSize: 14 }}>
-                          {task.description}
-                        </Box>
-                      )}
-                    </Box>
 
-                    <Box sx={{ display: 'flex', gap: 1 }}>
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        onClick={() => handleToggleComplete(task)}
-                      >
-                        {task.isComplete ? 'Reopen' : 'Complete'}
-                      </Button>
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        onClick={() => startEdit(task)}
-                      >
-                        Edit
-                      </Button>
-                      <Button
-                        size="small"
-                        color="error"
-                        variant="outlined"
-                        onClick={() => handleDelete(task.id)}
-                      >
-                        Delete
-                      </Button>
+                      <Box sx={{ display: 'flex', gap: 1 }}>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          onClick={() => handleToggleComplete(task)}
+                        >
+                          {task.isComplete ? 'Reopen' : 'Complete'}
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          onClick={() => startEdit(task)}
+                        >
+                          Edit
+                        </Button>
+                        <Button
+                          size="small"
+                          color="error"
+                          variant="outlined"
+                          onClick={() => handleDelete(task.id)}
+                        >
+                          Delete
+                        </Button>
+                      </Box>
                     </Box>
-                  </Paper>
-                );
-              })}
-            </Box>
-          )}
-        </Box>
-      </Container>
+                  );
+                })}
+              </Box>
+            )}
+          </Box>
+        </Container>
+      </Box>
     </ThemeProvider>
   );
 }

@@ -37,19 +37,26 @@ export interface TaskSearchMatch {
   isComplete?: boolean;
 }
 
-export interface SemanticSearchRequest {
-  query: string;
-  topK?: number;
+export interface RunAgentRequest {
+  prompt: string;
 }
 
-export interface TaskSearchMatch {
-  taskId: number;
-  chunkIndex: number;
-  title: string;
-  snippet: string;
-  similarity: number;
-  priority?: number;
-  isComplete?: boolean;
+export interface AgentDraft {
+  task_id: number;
+  message: string;
+  status: string;
+}
+
+export interface AgentStep {
+  tool: string;
+  args: Record<string, unknown>;
+  result: unknown;
+}
+
+export interface RunAgentResponse {
+  answer: string;
+  steps: AgentStep[];
+  drafts: AgentDraft[];
 }
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:5290';
@@ -102,6 +109,13 @@ export const tasksApi = {
     request<TaskSearchMatch[]>('/api/Tasks/SemanticSearch', {
       method: 'POST',
       body: JSON.stringify({ query: payload.query, topK: payload.topK ?? 3 }),
+      signal,
+    }),
+
+  runAgent: (payload: RunAgentRequest, signal?: AbortSignal) =>
+    request<RunAgentResponse>('/api/Tasks/RunAgent', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: payload.prompt }),
       signal,
     }),
 };

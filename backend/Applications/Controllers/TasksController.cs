@@ -21,6 +21,26 @@ public sealed record TaskSearchMatchDto(
     bool? IsComplete = null
 );
 
+public sealed record RunAgentRequest(string Prompt);
+
+public sealed record AgentDraftDto(
+    [property: JsonPropertyName("task_id")] int TaskId,
+    string Message,
+    string Status
+);
+
+public sealed record AgentStepDto(
+    string Tool,
+    JsonElement Args,
+    JsonElement Result
+);
+
+public sealed record RunAgentResponseDto(
+    string Answer,
+    List<AgentStepDto> Steps,
+    List<AgentDraftDto> Drafts
+);
+
 internal sealed record PythonSearchResult(
     [property: JsonConverter(typeof(FlexibleIntConverter))] int TaskId,
     int ChunkIndex,
@@ -163,91 +183,16 @@ public class TasksController : ControllerBase
         }
 
         var topK = Math.Clamp(request.TopK <= 0 ? 3 : request.TopK, 1, 20);
-        var fallbackMcpDir = Path.GetFullPath(
-            Path.Combine(Directory.GetCurrentDirectory(), "..", "mcp-server"));
-        var mcpDir = config["Rag:McpServerDir"]
-            ?? (Directory.Exists(fallbackMcpDir)
-                ? fallbackMcpDir
-                : "/Users/anita/LEARNING/WEB-API/TaskFlowLab/TaskNotification/mcp-server");
 
-        if (!Directory.Exists(mcpDir))
+        var (stdout, errorResult) = await RunPythonUvAsync(
+            config,
+            "RAG search",
+            ["search_tasks.py", "--json", "--top-k", topK.ToString(), request.Query.Trim()],
+            ct);
+
+        if (errorResult is not null)
         {
-            return StatusCode(
-                StatusCodes.Status502BadGateway,
-                $"MCP server directory not found: {mcpDir}"
-            );
-        }
-
-        var uvPath = ResolveUvExecutable(config["Rag:UvPath"]);
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = uvPath,
-            WorkingDirectory = mcpDir,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        psi.ArgumentList.Add("run");
-        psi.ArgumentList.Add("python");
-        psi.ArgumentList.Add("search_tasks.py");
-        psi.ArgumentList.Add("--json");
-        psi.ArgumentList.Add("--top-k");
-        psi.ArgumentList.Add(topK.ToString());
-        psi.ArgumentList.Add(request.Query.Trim());
-
-        Process? process;
-        try
-        {
-            process = Process.Start(psi);
-        }
-        catch (Exception ex)
-        {
-            return StatusCode(
-                StatusCodes.Status502BadGateway,
-                $"Failed to start RAG process ({uvPath}): {ex.Message}"
-            );
-        }
-
-        if (process is null)
-        {
-            return StatusCode(StatusCodes.Status502BadGateway, "Failed to start RAG search process.");
-        }
-
-        using var _ = process;
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-        var stderrTask = process.StandardError.ReadToEndAsync(ct);
-
-        try
-        {
-            await process.WaitForExitAsync(ct);
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-            }
-            catch
-            {
-                // Ignore cleanup errors on canceled request
-            }
-            throw;
-        }
-
-        var stdout = await stdoutTask;
-        var stderr = await stderrTask;
-
-        if (process.ExitCode != 0)
-        {
-            return StatusCode(
-                StatusCodes.Status502BadGateway,
-                $"RAG search failed (exit {process.ExitCode}): {Truncate(stderr, 1000)}"
-            );
+            return errorResult;
         }
 
         if (string.IsNullOrWhiteSpace(stdout))
@@ -301,6 +246,149 @@ public class TasksController : ControllerBase
         }).ToList();
 
         return Ok(hydrated);
+    }
+
+    [HttpPost("RunAgent")]
+    public async Task<ActionResult<RunAgentResponseDto>> RunAgent(
+        [FromBody] RunAgentRequest? request,
+        [FromServices] IConfiguration config,
+        CancellationToken ct)
+    {
+        if (request is null || string.IsNullOrWhiteSpace(request.Prompt))
+        {
+            return BadRequest("Prompt is required.");
+        }
+
+        var (stdout, errorResult) = await RunPythonUvAsync(
+            config,
+            "Agent",
+            ["agent.py", "--json", request.Prompt.Trim()],
+            ct);
+
+        if (errorResult is not null)
+        {
+            return errorResult;
+        }
+
+        if (string.IsNullOrWhiteSpace(stdout))
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, "Empty response from agent.py.");
+        }
+
+        RunAgentResponseDto? result;
+        try
+        {
+            result = JsonSerializer.Deserialize<RunAgentResponseDto>(stdout, JsonOptions);
+        }
+        catch (JsonException ex)
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                $"Invalid JSON from agent.py: {ex.Message}. Output: {Truncate(stdout, 500)}"
+            );
+        }
+
+        return result is null
+            ? StatusCode(StatusCodes.Status502BadGateway, "Null response from agent.py.")
+            : Ok(result);
+    }
+
+    private async Task<(string? Stdout, ActionResult? Error)> RunPythonUvAsync(
+        IConfiguration config,
+        string operationLabel,
+        IReadOnlyList<string> scriptArgs,
+        CancellationToken ct)
+    {
+        var fallbackMcpDir = Path.GetFullPath(
+            Path.Combine(Directory.GetCurrentDirectory(), "..", "mcp-server"));
+        var mcpDir = config["Rag:McpServerDir"]
+            ?? (Directory.Exists(fallbackMcpDir)
+                ? fallbackMcpDir
+                : "/Users/anita/LEARNING/WEB-API/TaskFlowLab/TaskNotification/mcp-server");
+
+        if (!Directory.Exists(mcpDir))
+        {
+            return (null, StatusCode(
+                StatusCodes.Status502BadGateway,
+                $"MCP server directory not found: {mcpDir}"
+            ));
+        }
+
+        var uvPath = ResolveUvExecutable(config["Rag:UvPath"]);
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = uvPath,
+            WorkingDirectory = mcpDir,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        psi.ArgumentList.Add("run");
+        psi.ArgumentList.Add("python");
+        foreach (var arg in scriptArgs)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        Process? process;
+        try
+        {
+            process = Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            return (null, StatusCode(
+                StatusCodes.Status502BadGateway,
+                $"Failed to start {operationLabel} process ({uvPath}): {ex.Message}"
+            ));
+        }
+
+        if (process is null)
+        {
+            return (null, StatusCode(
+                StatusCodes.Status502BadGateway,
+                $"Failed to start {operationLabel} process."
+            ));
+        }
+
+        using var _ = process;
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = process.StandardError.ReadToEndAsync(ct);
+
+        try
+        {
+            await process.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // Ignore cleanup errors on canceled request
+            }
+            throw;
+        }
+
+        var stdout = await stdoutTask;
+        var stderr = await stderrTask;
+
+        if (process.ExitCode != 0)
+        {
+            return (null, StatusCode(
+                StatusCodes.Status502BadGateway,
+                $"{operationLabel} failed (exit {process.ExitCode}): {Truncate(stderr, 1000)}"
+            ));
+        }
+
+        return (stdout, null);
     }
 
     private static string ResolveUvExecutable(string? configuredPath)
