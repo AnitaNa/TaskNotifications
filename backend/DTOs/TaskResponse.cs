@@ -10,3 +10,10 @@ public record TaskResponse(
     TaskPriority Priority,
     DateTime UpdatedAtUtc
 );
+
+public record UpdateTaskRequest(
+    string Title,
+    string? Description,
+    bool IsComplete,
+    TaskPriority Priority
+);

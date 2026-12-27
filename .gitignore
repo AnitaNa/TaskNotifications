@@ -1,28 +1,26 @@
-# Build outputs and generated files
-[Bb]in/
-[Oo]bj/
-[Ll]og/
-out/
-*.nupkg
-*.snupkg
+cat <<'EOF' > .gitignore
+# .NET build outputs
+backend/**/bin/
+backend/**/obj/
 
-# User-specific and IDE files
-*.user
-*.userosscache
-*.sln.docstates
-.vs/
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
 
-appsettings.*.json
-!appsettings.json
-!appsettings.Development.json
+# Environment files
 .env
 .env.*
-secrets.json
+!.env.example
 
-# macOS system files
+# OS files
 .DS_Store
+EOF
+
+ls -la .gitignore
+git check-ignore -v backend/.env frontend/.env
+git status --short
+
+backend/net10.0/
+backend/**/bin/
+backend/**/obj/

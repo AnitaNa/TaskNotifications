@@ -16,14 +16,14 @@ public class TasksController : ControllerBase
         _repo = repo;
     }
 
-    [HttpGet]
+    [HttpGet("GetAllTask")]
     public async Task<ActionResult<List<TaskItem>>> GetAll(CancellationToken ct)
     {
         var tasks = await _repo.GetAllAsync(ct);
         return Ok(tasks);
     }
 
-    [HttpGet("{id:int}")]
+    [HttpGet("GetTask/{id:int}")]
     public async Task<ActionResult<TaskItem>> GetById(int id, CancellationToken ct)
     {
         var task = await _repo.GetByIdAsync(id, ct);
@@ -35,7 +35,7 @@ public class TasksController : ControllerBase
         return Ok(task);
     }
 
-    [HttpPost]
+    [HttpPost("CreateTask")]
     public async Task<ActionResult<TaskResponse>> Create(CreateTaskRequest request, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
@@ -45,7 +45,7 @@ public class TasksController : ControllerBase
             Description = request.Description,
             IsComplete = false,
             Priority = request.Priority,
-            CreateAtUtc = now,
+            CreatedAtUtc = now,
             UpdatedAtUtc = now
         };
 
@@ -62,4 +62,41 @@ public class TasksController : ControllerBase
 
         return CreatedAtAction(nameof(GetById), new { id = created.Id }, response);
     }
+
+    [HttpDelete("DeleteTask/{id:int}")]
+    public async Task<ActionResult> DeleteTask(int id, CancellationToken ct)
+    {
+        var deleted = await _repo.DeleteAsync(id, ct);
+        if (!deleted)
+        {
+            return NotFound();
+        }
+
+        return NoContent();
+    }
+
+   [HttpPut("UpdateTask/{id:int}")]
+    public async Task<ActionResult> UpdateTask(
+    int id,
+    UpdateTaskRequest request,
+    CancellationToken ct)
+    {
+        var updatedTask = new TaskItem
+        {
+            Id = id,
+            Title = request.Title,
+            Description = request.Description,
+            IsComplete = request.IsComplete,
+            Priority = request.Priority
+        };
+
+        var updated = await _repo.UpdateAsync(updatedTask, ct);
+        if (!updated)
+        {
+            return NotFound();
+        }
+
+        return NoContent();
+    }
+
 }
