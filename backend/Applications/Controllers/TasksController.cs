@@ -1,3 +1,7 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 using TaskFlowLab.DTOs;
 using TaskFlowLab.Models;
@@ -5,11 +9,59 @@ using TaskFlowLab.Repository;
 
 namespace TaskFlowLab.Applications.Controllers;
 
+public sealed record SemanticSearchRequest(string Query, int TopK = 3);
+
+public sealed record TaskSearchMatchDto(
+    int TaskId,
+    int ChunkIndex,
+    string Title,
+    string Snippet,
+    double Similarity,
+    int? Priority = null,
+    bool? IsComplete = null
+);
+
+internal sealed record PythonSearchResult(
+    [property: JsonConverter(typeof(FlexibleIntConverter))] int TaskId,
+    int ChunkIndex,
+    string? Title,
+    [property: JsonPropertyName("snippet")] string? Snippet,
+    [property: JsonPropertyName("content")] string? Content,
+    [property: JsonPropertyName("similarity")] double? Similarity,
+    [property: JsonPropertyName("cosineSimilarity")] double? CosineSimilarity
+);
+
+internal sealed class FlexibleIntConverter : JsonConverter<int>
+{
+    public override int Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var num))
+        {
+            return num;
+        }
+
+        if (reader.TokenType == JsonTokenType.String && int.TryParse(reader.GetString(), out var parsed))
+        {
+            return parsed;
+        }
+
+        throw new JsonException($"Cannot convert token {reader.TokenType} to int.");
+    }
+
+    public override void Write(Utf8JsonWriter writer, int value, JsonSerializerOptions options) =>
+        writer.WriteNumberValue(value);
+}
+
 [ApiController]
 [Route("api/[controller]")]
 public class TasksController : ControllerBase
 {
     private readonly TaskRepository _repo;
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
 
     public TasksController(TaskRepository repo)
     {
@@ -75,11 +127,11 @@ public class TasksController : ControllerBase
         return NoContent();
     }
 
-   [HttpPut("UpdateTask/{id:int}")]
+    [HttpPut("UpdateTask/{id:int}")]
     public async Task<ActionResult> UpdateTask(
-    int id,
-    UpdateTaskRequest request,
-    CancellationToken ct)
+        int id,
+        UpdateTaskRequest request,
+        CancellationToken ct)
     {
         var updatedTask = new TaskItem
         {
@@ -99,4 +151,183 @@ public class TasksController : ControllerBase
         return NoContent();
     }
 
+    [HttpPost("SemanticSearch")]
+    public async Task<ActionResult<IReadOnlyList<TaskSearchMatchDto>>> SemanticSearch(
+        [FromBody] SemanticSearchRequest? request,
+        [FromServices] IConfiguration config,
+        CancellationToken ct)
+    {
+        if (request is null || string.IsNullOrWhiteSpace(request.Query))
+        {
+            return Ok(Array.Empty<TaskSearchMatchDto>());
+        }
+
+        var topK = Math.Clamp(request.TopK <= 0 ? 3 : request.TopK, 1, 20);
+        var fallbackMcpDir = Path.GetFullPath(
+            Path.Combine(Directory.GetCurrentDirectory(), "..", "mcp-server"));
+        var mcpDir = config["Rag:McpServerDir"]
+            ?? (Directory.Exists(fallbackMcpDir)
+                ? fallbackMcpDir
+                : "/Users/anita/LEARNING/WEB-API/TaskFlowLab/TaskNotification/mcp-server");
+
+        if (!Directory.Exists(mcpDir))
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                $"MCP server directory not found: {mcpDir}"
+            );
+        }
+
+        var uvPath = ResolveUvExecutable(config["Rag:UvPath"]);
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = uvPath,
+            WorkingDirectory = mcpDir,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        psi.ArgumentList.Add("run");
+        psi.ArgumentList.Add("python");
+        psi.ArgumentList.Add("search_tasks.py");
+        psi.ArgumentList.Add("--json");
+        psi.ArgumentList.Add("--top-k");
+        psi.ArgumentList.Add(topK.ToString());
+        psi.ArgumentList.Add(request.Query.Trim());
+
+        Process? process;
+        try
+        {
+            process = Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                $"Failed to start RAG process ({uvPath}): {ex.Message}"
+            );
+        }
+
+        if (process is null)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, "Failed to start RAG search process.");
+        }
+
+        using var _ = process;
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = process.StandardError.ReadToEndAsync(ct);
+
+        try
+        {
+            await process.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // Ignore cleanup errors on canceled request
+            }
+            throw;
+        }
+
+        var stdout = await stdoutTask;
+        var stderr = await stderrTask;
+
+        if (process.ExitCode != 0)
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                $"RAG search failed (exit {process.ExitCode}): {Truncate(stderr, 1000)}"
+            );
+        }
+
+        if (string.IsNullOrWhiteSpace(stdout))
+        {
+            return Ok(Array.Empty<TaskSearchMatchDto>());
+        }
+
+        List<PythonSearchResult> rawMatches;
+        try
+        {
+            rawMatches = JsonSerializer.Deserialize<List<PythonSearchResult>>(stdout, JsonOptions) ?? [];
+        }
+        catch (JsonException ex)
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                $"Invalid JSON from search_tasks.py: {ex.Message}. Output: {Truncate(stdout, 500)}"
+            );
+        }
+
+        if (rawMatches.Count == 0)
+        {
+            return Ok(Array.Empty<TaskSearchMatchDto>());
+        }
+
+        var tasksById = (await _repo.GetAllAsync(ct)).ToDictionary(t => t.Id);
+
+        var hydrated = rawMatches.Select(r =>
+        {
+            tasksById.TryGetValue(r.TaskId, out var task);
+
+            var title = !string.IsNullOrWhiteSpace(r.Title)
+                ? r.Title
+                : task?.Title ?? $"Task #{r.TaskId}";
+
+            var snippet = !string.IsNullOrWhiteSpace(r.Snippet)
+                ? r.Snippet
+                : r.Content ?? string.Empty;
+
+            var similarity = r.Similarity ?? r.CosineSimilarity ?? 0d;
+
+            return new TaskSearchMatchDto(
+                TaskId: r.TaskId,
+                ChunkIndex: r.ChunkIndex,
+                Title: title,
+                Snippet: snippet,
+                Similarity: similarity,
+                Priority: task is null ? null : (int?)task.Priority,
+                IsComplete: task?.IsComplete
+            );
+        }).ToList();
+
+        return Ok(hydrated);
+    }
+
+    private static string ResolveUvExecutable(string? configuredPath)
+    {
+        if (!string.IsNullOrWhiteSpace(configuredPath) && System.IO.File.Exists(configuredPath))
+        {
+            return configuredPath;
+        }
+
+        string[] candidates =
+        [
+            "/Library/Frameworks/Python.framework/Versions/3.11/bin/uv",
+            "/Users/anita/.local/bin/uv",
+            "/opt/homebrew/bin/uv",
+            "/usr/local/bin/uv"
+        ];
+
+        return Array.Find(candidates, static path => System.IO.File.Exists(path)) ?? "uv";
+    }
+
+    private static string Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length <= maxLength)
+        {
+            return value ?? string.Empty;
+        }
+
+        return value[..maxLength] + "...";
+    }
 }

@@ -24,3 +24,5 @@ git status --short
 backend/net10.0/
 backend/**/bin/
 backend/**/obj/
+
+mcp.json

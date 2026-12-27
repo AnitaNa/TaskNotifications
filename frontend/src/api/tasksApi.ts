@@ -22,6 +22,36 @@ export interface UpdateTaskRequest {
   priority: number;
 }
 
+export interface SemanticSearchRequest {
+  query: string;
+  topK?: number;
+}
+
+export interface TaskSearchMatch {
+  taskId: number;
+  chunkIndex: number;
+  title: string;
+  snippet: string;
+  similarity: number;
+  priority?: number;
+  isComplete?: boolean;
+}
+
+export interface SemanticSearchRequest {
+  query: string;
+  topK?: number;
+}
+
+export interface TaskSearchMatch {
+  taskId: number;
+  chunkIndex: number;
+  title: string;
+  snippet: string;
+  similarity: number;
+  priority?: number;
+  isComplete?: boolean;
+}
+
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:5290';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -66,5 +96,12 @@ export const tasksApi = {
   remove: (id: number) =>
     request<void>(`/api/Tasks/DeleteTask/${id}`, {
       method: 'DELETE',
+    }),
+
+  semanticSearch: (payload: SemanticSearchRequest, signal?: AbortSignal) =>
+    request<TaskSearchMatch[]>('/api/Tasks/SemanticSearch', {
+      method: 'POST',
+      body: JSON.stringify({ query: payload.query, topK: payload.topK ?? 3 }),
+      signal,
     }),
 };
